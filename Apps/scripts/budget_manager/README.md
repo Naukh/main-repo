@@ -42,6 +42,8 @@ Each module is self-contained so the app remains maintainable and easy to extend
 - Filter by month, category, subcategory, entry type
 - Inline spreadsheet-style editing
 - Bulk editing supported
+- Calculator replaces an entry's actual amount (or selected budgeted amount) with the result of an expression such as `4000+1000-2000` after confirmation; supports `+`, `-`, `*`, `/`, and parentheses
+- Save or discard table edits before using the calculator
 - Delete selected rows
 - Uses SQLite as persistent storage
 
