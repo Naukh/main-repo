@@ -1,17 +1,23 @@
 import streamlit as st
+import math
+import pandas as pd
 from core.db import (
     fetch_entries,
     ensure_db_exists,
     fetch_distinct_categories_subcategories,
     bulk_update_rows,
     bulk_delete,
+    update_entry_amount,
 )
+from core.logic import evaluate_calculation
 from components.quit_botton import quit_button
 
 st.set_page_config(page_title="View/Edit", layout="wide")
 
 def run():
     st.title("📋 View & Edit Entries")
+    if "calculator_saved" in st.session_state:
+        st.success(st.session_state.pop("calculator_saved"))
 
     # -------------------------------
     # Ensure database folder & table exist
@@ -69,6 +75,7 @@ def run():
     # -------------------------------
     editable_df = st.data_editor(
         df,
+        key="entries_editor",
         width="stretch",
         num_rows="dynamic",
         disabled=["id"],
@@ -84,18 +91,15 @@ def run():
     # -------------------------------
     merged = editable_df.merge(df, on="id", suffixes=("_new", "_orig"))
 
-    changed_mask = (
-        (merged["month_new"] != merged["month_orig"]) |
-        (merged["entry_type_new"] != merged["entry_type_orig"]) |
-        (merged["date_new"] != merged["date_orig"]) |
-        (merged["category_new"] != merged["category_orig"]) |
-        (merged["subcategory_new"] != merged["subcategory_orig"]) |
-        (merged["description_new"] != merged["description_orig"]) |
-        (merged["budgeted_new"] != merged["budgeted_orig"]) |
-        (merged["actual_new"] != merged["actual_orig"]) |
-        (merged["account_new"] != merged["account_orig"]) |
-        (merged["notes_new"] != merged["notes_orig"])
-    )
+    fields = [
+        "month", "entry_type", "date", "category", "subcategory",
+        "description", "budgeted", "actual", "account", "notes",
+    ]
+    changed_mask = pd.Series(False, index=merged.index)
+    for field in fields:
+        new, original = merged[f"{field}_new"], merged[f"{field}_orig"]
+        same = new.eq(original).fillna(False) | (new.isna() & original.isna())
+        changed_mask |= ~same
 
     changed_rows = merged[changed_mask]
     st.write(f"**{len(changed_rows)} row(s) changed.**")
@@ -116,6 +120,50 @@ def run():
 
         updated = bulk_update_rows(to_update)
         st.success(f"Updated {updated} rows.")
+
+    with st.expander("Calculator"):
+        st.caption("Enter an expression to replace the selected saved amount with its result.")
+        if not changed_rows.empty or len(editable_df) != len(df):
+            st.warning("Save or discard table edits before using the calculator.")
+        else:
+            entry_id = st.selectbox("Entry ID", df["id"].tolist())
+            field = st.selectbox("Amount field", ["budgeted", "actual"], index=1)
+            expression = st.text_input(
+                "Expression", placeholder="4000+1000-2000", max_chars=256,
+                help="Use +, -, *, /, and parentheses.",
+            )
+            current_value = df.loc[df["id"] == entry_id, field].iloc[0]
+
+            try:
+                saved_amount = float(current_value)
+            except (TypeError, ValueError):
+                saved_amount = float("nan")
+
+            if not math.isfinite(saved_amount):
+                st.error("The saved amount is not a finite number.")
+            elif expression.strip():
+                try:
+                    result = evaluate_calculation(expression)
+                    new_value = float(result)
+                except ValueError as exc:
+                    st.error(str(exc))
+                else:
+                    if not math.isfinite(new_value):
+                        st.error("The result is too large to save.")
+                    elif result != 0 and new_value == 0:
+                        st.error("The result is too small to save.")
+                    else:
+                        st.write(f"Saved value: {current_value}. Result: {new_value}")
+                        confirmation_key = f"calculator_confirm_{entry_id}_{field}_{expression}_{current_value}"
+                        confirmed = st.checkbox("Confirm saving this result", key=confirmation_key)
+                        if st.button("Save calculator result", disabled=not confirmed):
+                            if update_entry_amount(int(entry_id), field, saved_amount, new_value):
+                                st.session_state["calculator_saved"] = (
+                                    f"Updated {field} for entry {entry_id} to {new_value}."
+                                )
+                                st.rerun()
+                            else:
+                                st.error("The entry changed or was deleted. Refresh the page and try again.")
 
     # -------------------------------
     # Delete rows
